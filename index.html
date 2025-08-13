@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <title>Task Switch – Quant Prep (Solo)</title>
+  <style>
+    :root{--bg:#0f1220;--panel:#151936;--accent:#7bd88f;--accent2:#8bd3ff;--text:#eef1ff;--muted:#a8b0d3;--danger:#ff6b6b;--warn:#ffd166}
+    *{box-sizing:border-box}html,body{height:100%}
+    body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;color:var(--text);
+         background:radial-gradient(1000px 600px at 10% -10%, #1a1f45 0%, #0f1220 60%)}
+    header{position:sticky;top:0;z-index:5;backdrop-filter:blur(8px);background:rgb(15 18 32 / 72%);
+           border-bottom:1px solid #232955;padding:12px 16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    header h1{margin:0;font-size:18px;letter-spacing:.3px}
+    nav{display:flex;gap:8px;flex-wrap:wrap}
+    nav button{background:var(--panel);color:var(--text);border:1px solid #232955;padding:8px 12px;border-radius:10px;cursor:pointer}
+    nav button.active{border-color:var(--accent);box-shadow:0 0 0 2px rgb(123 216 143 / .25) inset}
+    main{padding:16px;max-width:1100px;margin:0 auto}
+    .card{background:linear-gradient(180deg,#161a3a 0%,#10142c 100%);border:1px solid #232955;border-radius:14px;padding:16px;margin:10px 0;box-shadow:0 8px 24px rgb(0 0 0 / .25)}
+    .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+    .grid{display:grid;gap:12px}.grid.cols-2{grid-template-columns:repeat(auto-fit,minmax(260px,1fr))}
+    label{display:block;font-size:12px;color:var(--muted);margin-bottom:6px}
+    input,select{width:100%;background:#0c1030;color:var(--text);border:1px solid #232955;padding:10px 12px;border-radius:10px;outline:none}
+    .btn{background:var(--accent);color:#0a1320;border:0;padding:12px 16px;border-radius:12px;cursor:pointer;font-weight:700}
+    .btn.ghost{background:transparent;color:var(--text);border:1px solid #2a316a}
+    .btn.danger{background:var(--danger);color:white}
+    .btn.huge{font-size:22px;padding:18px 22px;border-radius:16px;min-width:140px}
+    .muted{color:var(--muted)} .center{text-align:center}
+    .pill{padding:6px 10px;border:1px solid #2a316a;border-radius:999px;color:var(--muted)}
+    .timer{font-variant-numeric:tabular-nums}
+    .stim{font-size:64px;letter-spacing:.5px;margin:8px 0 12px}
+    .cue{font-size:18px;color:var(--accent2);text-transform:uppercase;letter-spacing:1px}
+    table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
+    th,td{padding:8px 10px;border-bottom:1px solid #232955}
+    tr:hover td{background:#101536}
+    .ok{color:var(--accent)}.bad{color:var(--danger)}.warn{color:var(--warn)}
+    .linklike{color:var(--accent2);cursor:pointer;text-decoration:underline}
+  </style>
+</head>
+<body>
+<header>
+  <h1>🔀 Task Switch – Solo</h1>
+  <nav id="tabs"></nav>
+  <div style="margin-left:auto"></div>
+  <button class="btn ghost" id="exportJson">Export JSON</button>
+  <button class="btn ghost" id="exportCsv">Export CSV</button>
+  <button class="btn ghost" id="resetAll">Reset</button>
+</header>
+<main id="app"></main>
+
+<script>
+/************* Utils *************/
+const $=(s,e=document)=>e.querySelector(s);
+const $$=(s,e=document)=>[...e.querySelectorAll(s)];
+const now=()=>performance.now();
+const clamp=(x,a,b)=>Math.max(a,Math.min(b,x));
+const fmtMs=ms=>(ms/1000).toFixed(2)+"s";
+function dl(name,data,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([data],{type}));a.download=name;a.click();URL.revokeObjectURL(a.href);}
+
+/************* Storage (scoped) *************/
+const DBKEY='ts_db_v1';
+function load(key,def){try{return JSON.parse(localStorage.getItem(key))||structuredClone(def);}catch{ return structuredClone(def);}}
+function save(key,val){localStorage.setItem(key,JSON.stringify(val));}
+let DB=load(DBKEY,{sessions:[],highscores:{}});
+
+function pushSession(entry){
+  DB.sessions.push({...entry, date:new Date().toISOString()});
+  const sc=entry.stats?.score ?? entry.stats?.correct ?? 0;
+  if(!DB.highscores.ts || sc>DB.highscores.ts.score){
+    DB.highscores.ts={score:sc, when:new Date().toISOString(), detail:entry.stats};
+  }
+  save(DBKEY,DB);
+}
+
+/************* Presets *************/
+const PRESETS={
+  standard:{label:'Standard 120/6min', n:120, seconds:360, switchProb:0.5,
+            scoring:{correct:+1, wrong:0,  skip:0}, target:95},
+  fast:{    label:'Fast 80/3min',     n:80,  seconds:180, switchProb:0.5,
+            scoring:{correct:+1, wrong:0,  skip:0}, target:65},
+  strict:{  label:'Strict 150/7min (+Penalty)', n:150, seconds:420, switchProb:0.5,
+            scoring:{correct:+1, wrong:-1, skip:0}, target:110}
+};
+
+/************* UI helpers *************/
+function card(html=''){ const d=document.createElement('div'); d.className='card'; d.innerHTML=html; return d; }
+function formRow(items){ const r=document.createElement('div'); r.className='row grid cols-2'; items.forEach(x=>r.appendChild(x)); return r; }
+function btn(label,fn,cls='btn'){ const b=document.createElement('button'); b.className=cls; b.textContent=label; b.onclick=fn; return b; }
+function numberField(label,min,max,step,val,onInput){
+  const w=document.createElement('div'); const id='n'+Math.random().toString(36).slice(2);
+  w.innerHTML=`<label for="${id}">${label}</label><input id="${id}" inputmode="numeric" type="number" min="${min}" max="${max}" step="${step}" value="${val}">`;
+  const el=$('input',w); el.addEventListener('input',e=>onInput(parseInt(e.target.value))); return w;
+}
+function selectField(label, opts, onCh, val){
+  const w=document.createElement('div'); const id='s'+Math.random().toString(36).slice(2);
+  w.innerHTML=`<label for="${id}">${label}</label><select id="${id}">${opts.map(([v,l])=>`<option value="${v}">${l}</option>`).join('')}</select>`;
+  const el=$('select',w); el.value=val; el.addEventListener('change',e=>onCh(e.target.value)); return w;
+}
+function table(rows, headers, rawCols = []) {
+  const esc = s => (s ?? '').toString().replace(/[<>&]/g, c => ({'<':'&lt;','>':'&gt;','&':'&amp;'}[c]));
+  const thead = `<thead><tr>${headers.map(h => `<th>${esc(h)}</th>`).join('')}</tr></thead>`;
+  const tbody = `<tbody>${
+    rows.map(r => `<tr>${
+      r.map((c, idx) => `<td>${rawCols.includes(idx) ? (c ?? '') : esc(c)}</td>`).join('')
+    }</tr>`).join('')
+  }</tbody>`;
+  return `<table>${thead}${tbody}</table>`;
+}
+
+/************* App-Shell *************/
+const tabs=[
+  {id:'ts', label:'Task Switch', view:viewTS},
+  {id:'stats', label:'Statistik', view:viewStats},
+  {id:'settings', label:'Einstellungen', view:viewSettings},
+];
+let currentTab=localStorage.getItem('ts_tab')||'ts';
+function renderTabs(){ const nav=$('#tabs'); nav.innerHTML=''; tabs.forEach(t=>{ const b=document.createElement('button'); b.textContent=t.label; b.className=currentTab===t.id?'active':''; b.onclick=()=>{currentTab=t.id; localStorage.setItem('ts_tab',currentTab); render();}; nav.appendChild(b);});}
+function render(){ renderTabs(); const root=$('#app'); root.innerHTML=''; (tabs.find(t=>t.id===currentTab)||tabs[0]).view(root); }
+
+/************* Export / Reset *************/
+$('#exportJson').onclick=()=>dl('ts_stats_'+new Date().toISOString().slice(0,10)+'.json',JSON.stringify(DB,null,2),'application/json');
+$('#exportCsv').onclick=()=>{
+  const rows=[["module","date","score","correct","wrong","skipped","total","avgMs","switchCostMs","detail_json","settings_json"]];
+  for(const s of DB.sessions.filter(s=>s.module==='ts')){
+    rows.push(['ts',s.date,s.stats?.score??'',s.stats?.correct??'',s.stats?.wrong??'',s.stats?.skipped??'',s.stats?.total??'',
+               s.stats?.avgMs??'',s.stats?.switchCostMs??'',JSON.stringify(s.perQuestion||[]),JSON.stringify(s.settings||{})]);
+  }
+  dl('ts_stats_'+new Date().toISOString().slice(0,10)+'.csv',
+     rows.map(r=>r.map(x=>`"${String(x).replace(/"/g,'""')}"`).join(',')).join('\n'),
+     'text/csv');
+};
+$('#resetAll').onclick=()=>{ if(confirm('Alle lokalen Daten (Sessions/Highscores) löschen?')){ localStorage.removeItem(DBKEY); DB=load(DBKEY,{sessions:[],highscores:{}}); render(); } };
+
+/************* View: Task Switch *************/
+function viewTS(root){
+  root.appendChild(card(`<h2>🔀 Task Switch</h2>
+    <div class="muted">Zahl 1–9 (ohne 5). Aufgaben wechseln: <b>Parity?</b> (Odd/Even) oder <b>High/Low?</b> (1–4 vs. 6–9).
+    Skip hat 0 Punkte (kein Malus). Pause/Resume stoppt die Uhr. Tasten: <kbd>A/←</kbd>=links, <kbd>L/→</kbd>=rechts, <kbd>Leertaste</kbd>=Skip, <kbd>P</kbd>=Pause.</div>`));
+
+  const cfg={preset:'standard', ...PRESETS.standard};
+  const panel=card(); panel.appendChild(formRow([
+    selectField('Preset', Object.entries(PRESETS).map(([k,p])=>[k,p.label]), v=>Object.assign(cfg,{preset:v, ...PRESETS[v]}), cfg.preset),
+    numberField('Anzahl',20,500,5,cfg.n,v=>cfg.n=v),
+    numberField('Zeit (s)',60,3600,10,cfg.seconds,v=>cfg.seconds=v),
+    numberField('Switch-Wkt. (%)',0,100,5,Math.round(cfg.switchProb*100),v=>cfg.switchProb=v/100),
+    selectField('Bewertung', [['+1/0','+1 richtig, 0 falsch'],['+1/-1','+1 richtig, -1 falsch']], val=>{
+      cfg.scoring = (val==='+1/-1')?{correct:+1,wrong:-1,skip:0}:{correct:+1,wrong:0,skip:0};
+    }, cfg.scoring.wrong===-1?'+1/-1':'+1/0'),
+    numberField('Ziel (Ready=100%)',1,300,1,cfg.target,v=>cfg.target=v),
+    btn('Start',()=>run())
+  ]));
+  root.appendChild(panel);
+
+  const best=DB.highscores.ts; const hi=card('<h3>🏆 Highscore</h3>');
+  hi.insertAdjacentHTML('beforeend', best?`<div class="pill">Score: <b>${best.score}</b> · ${new Date(best.when).toLocaleString()}</div>`:'<div class="muted">Noch kein Highscore.</div>');
+  root.appendChild(hi);
+
+  function sampleDigit(){ const pool=[1,2,3,4,6,7,8,9]; return pool[Math.floor(Math.random()*pool.length)]; }
+
+  function run(){
+    const totalMs=cfg.seconds*1000;
+    const ui=card(); root.appendChild(ui);
+    ui.innerHTML=`
+      <div class="row" style="justify-content:space-between;align-items:center">
+        <span class="pill">Preset: ${PRESETS[cfg.preset]?.label||'custom'}</span>
+        <span class="pill">Zeit: <span id="t" class="timer">0.0s</span></span>
+        <span class="pill">Trial: <b id="tc">1</b> / ${cfg.n}</span>
+      </div>
+      <div class="center" style="margin-top:6px">
+        <div id="cue" class="cue">Parity?</div>
+        <div id="stim" class="stim">8</div>
+      </div>
+      <div class="row center" style="justify-content:center;gap:14px;margin-top:8px">
+        <button id="left" class="btn huge">Odd</button>
+        <button id="right" class="btn huge">Even</button>
+      </div>
+      <div class="row center" style="justify-content:center;gap:8px;margin-top:8px">
+        <button class="btn ghost" id="skip">Skip</button>
+        <button class="btn ghost" id="pause">Pause</button>
+        <button class="btn danger" id="abort">Abbrechen</button>
+      </div>
+      <div class="muted center" style="margin-top:6px">Score: <b id="sc">0</b></div>`;
+
+    const el={t:$('#t',ui),tc:$('#tc',ui),cue:$('#cue',ui),stim:$('#stim',ui),left:$('#left',ui),right:$('#right',ui),
+              skip:$('#skip',ui),pause:$('#pause',ui),abort:$('#abort',ui),sc:$('#sc',ui)};
+
+    // Trial state
+    let i=0, prevTask=null, curTask='PARITY', x=0;
+    let score=0, correct=0, wrong=0, skipped=0;
+    const per=[];  // {task, stim, resp, correct, ms, switch}
+    // timing
+    let paused=false, pauseT=0, tStart=performance.now(), tPause=0, running=true;
+    let qStart=now(), qPaused=0, qPauseStart=0;
+
+    function setButtonsForTask(task){
+      if(task==='PARITY'){ el.left.textContent='Odd'; el.right.textContent='Even'; el.cue.textContent='Parity?'; }
+      else { el.left.textContent='Low (1–4)'; el.right.textContent='High (6–9)'; el.cue.textContent='High / Low?'; }
+    }
+
+    function tick(){ let tNow=performance.now(); if(paused) tNow=tPause; const used=tNow-tStart-pauseT; const left=Math.max(0,totalMs-used);
+      el.t.textContent=(left/1000).toFixed(1)+'s'; if(left<=0&&running){finish();return;} if(running) requestAnimationFrame(tick); }
+
+    function next(){
+      if(i>=cfg.n){ finish(); return; }
+      // decide task (switch w/ prob)
+      if(i===0){ curTask=Math.random()<0.5?'PARITY':'MAG'; }
+      else{ const doSwitch=Math.random()<cfg.switchProb; curTask=doSwitch ? (prevTask==='PARITY'?'MAG':'PARITY') : prevTask; }
+      prevTask=curTask;
+      x=sampleDigit();
+      setButtonsForTask(curTask);
+      el.stim.textContent=String(x);
+      el.tc.textContent=String(i+1);
+      el.sc.textContent=String(score);
+      qStart=now(); qPaused=0; // reset trial timer
+    }
+
+    function expectLeft(task,val){
+      if(task==='PARITY') return (val%2===1);
+      return (val<=4); // MAG: Low=left
+    }
+
+    function submit(side){
+      const user = side; // 'L' | 'R' | 'S'
+      if(user==='S'){ skipped++; per.push({task:curTask, stim:x, resp:null, correct:null, ms:'', switch:(i>0 && curTask!==per[per.length-1]?.task)}); i++; next(); return; }
+      const ms=Math.round(now()-qStart - qPaused);
+      const ok = (side==='L')===expectLeft(curTask,x);
+      if(ok){ score+=cfg.scoring.correct; correct++; } else { score+=cfg.scoring.wrong; wrong++; }
+      per.push({task:curTask, stim:x, resp:side, correct:ok, ms, switch:(i>0 && curTask!==per[per.length-1]?.task)});
+      i++; next();
+    }
+
+    function pause(){ if(!paused){ paused=true; tPause=performance.now(); qPauseStart=now(); el.pause.textContent='Resume'; }
+      else { paused=false; pauseT+=performance.now()-tPause; qPaused+=now()-qPauseStart; el.pause.textContent='Pause'; requestAnimationFrame(tick);} }
+
+    function abort(){ if(confirm('Ohne Speichern beenden?')){ running=false; ui.innerHTML='<div class="card">Abgebrochen – nicht gespeichert.</div>'; } }
+
+    // Wiring
+    el.left.onclick=()=>submit('L');
+    el.right.onclick=()=>submit('R');
+    el.skip.onclick=()=>submit('S');
+    el.pause.onclick=pause;
+    el.abort.onclick=abort;
+    window.addEventListener('keydown',onKey);
+    function onKey(e){
+      if(e.key==='ArrowLeft'||e.key==='a'||e.key==='A') submit('L');
+      else if(e.key==='ArrowRight'||e.key==='l'||e.key==='L') submit('R');
+      else if(e.key===' '){ e.preventDefault(); submit('S'); }
+      else if(e.key==='p'||e.key==='P') pause();
+    }
+
+    function finish(){
+      running=false;
+      window.removeEventListener('keydown',onKey);
+      // compute averages excluding skips
+      const answered = per.filter(r=>typeof r.ms==='number');
+      const avg = answered.length? Math.round(answered.reduce((a,r)=>a+r.ms,0)/answered.length):0;
+      const sw = answered.filter(r=>r.switch===true);
+      const rp = answered.filter(r=>r.switch!==true);
+      const swAvg = sw.length? sw.reduce((a,r)=>a+r.ms,0)/sw.length : NaN;
+      const rpAvg = rp.length? rp.reduce((a,r)=>a+r.ms,0)/rp.length : NaN;
+      const switchCost = (isFinite(swAvg)&&isFinite(rpAvg))? Math.round(swAvg - rpAvg) : null;
+
+      const accuracyBase = answered.length; // Skips nicht im Nenner
+      const accPct = accuracyBase? (correct/accuracyBase*100) : 0;
+
+      const stats={correct, wrong, skipped, total:cfg.n, avgMs:avg, score, switchCostMs: switchCost};
+      const readiness = clamp(Math.round((Math.max(score,correct)/(cfg.target||cfg.n))*100),0,200);
+
+      pushSession({module:'ts', preset:cfg.preset, stats, perQuestion:per, settings:{...cfg}});
+
+      // exports
+      const rows=[["#","task","stim","resp","ok","ms","switch"]];
+      per.forEach((r,idx)=>rows.push([idx+1,r.task,r.stim,r.resp??'', r.correct===true?'1':(r.correct===false?'0':''), r.ms??'', r.switch?'1':'0']));
+      const csv=rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\n');
+      const txt=per.map((r,j)=>`${j+1}. ${r.task} ${r.stim} | resp=${r.resp??'SKIP'} | ${r.correct===true?'OK':(r.resp? 'X':'SKIP')} | ${r.ms||''}ms | switch=${r.switch?'Y':'N'}`).join('\n');
+
+      ui.innerHTML=`<h3>Ergebnis</h3>
+        <div class="row">
+          <span class="pill">Richtig: <b class="ok">${stats.correct}</b></span>
+          <span class="pill">Falsch: <b class="bad">${stats.wrong}</b></span>
+          <span class="pill">Skips: <b class="warn">${stats.skipped}</b></span>
+          <span class="pill">Ø RT (beantwortet): <b>${fmtMs(stats.avgMs)}</b></span>
+          <span class="pill">Switch-Cost: <b>${switchCost===null?'—':(switchCost+'ms')}</b></span>
+          <span class="pill">Score: <b>${stats.score}</b></span>
+          <span class="pill">Ready: <b>${readiness}%</b> (Ziel ${cfg.target})</span>
+        </div>
+        <div class="row" style="margin-top:8px">
+          <button class="btn" id="dlCsv">Download CSV</button>
+          <button class="btn ghost" id="dlTxt">Download TXT</button>
+        </div>
+        ${table(per.map((r,idx)=>[
+          idx+1, r.task, r.stim, r.resp??'—',
+          r.correct===true?'✅':(r.resp? '❌':'⏭'),
+          (typeof r.ms==='number')? (r.ms/1000).toFixed(2)+'s':'',
+          r.switch?'Y':'N'
+        ]),['#','Task','Stim','Resp','OK','Zeit','Switch'])}`;
+      $('#dlCsv',ui).onclick=()=>dl('taskswitch_'+new Date().toISOString().replace(/[:.]/g,'-')+'.csv',csv,'text/csv');
+      $('#dlTxt',ui).onclick=()=>dl('taskswitch_'+new Date().toISOString().replace(/[:.]/g,'-')+'.txt',txt,'text/plain');
+      render();
+    }
+
+    requestAnimationFrame(tick);
+    next();
+  }
+}
+
+/************* Statistik *************/
+function viewStats(root){
+  root.appendChild(card(`<h2>📊 Statistik</h2><div class="muted">Alle Läufe: Accuracy (Skips ausgeschlossen), Ø RT & Switch-Cost.</div>`));
+  const arr=DB.sessions.filter(s=>s.module==='ts');
+  const sum=f=>arr.reduce((a,x)=>a+(f(x)||0),0);
+  const avgMs=Math.round(sum(x=>x.stats?.avgMs)/Math.max(1,arr.length));
+  const totalAnswered = sum(x=>(x.stats?.correct||0)+(x.stats?.wrong||0)); // ohne Skips
+  const acc = totalAnswered? (sum(x=>x.stats?.correct)/totalAnswered*100) : 0;
+  const switchAvg = (()=>{
+    const xs = arr.map(s=>s.stats?.switchCostMs).filter(v=>typeof v==='number');
+    if(!xs.length) return NaN;
+    return xs.reduce((a,b)=>a+b,0)/xs.length;
+  })();
+
+  const el=card(`<div class="row">
+      <span class="pill">Sessions: <b>${arr.length}</b></span>
+      <span class="pill">Ø RT: <b>${isFinite(avgMs)?fmtMs(avgMs):'—'}</b></span>
+      <span class="pill">Ø Accuracy: <b>${isFinite(acc)?acc.toFixed(1):'—'}%</b></span>
+      <span class="pill">Ø Switch-Cost: <b>${isFinite(switchAvg)?Math.round(switchAvg)+'ms':'—'}</b></span>
+      <span class="pill">Highscore: <b>${DB.highscores.ts?.score ?? '—'}</b></span>
+    </div>`);
+  const rows=arr.slice(-50).map((s,i)=>[
+    i+1, new Date(s.date).toLocaleString(),
+    `${s.stats.correct}/${(s.stats.correct+s.stats.wrong)}`, // ohne Skips
+    (s.stats.avgMs/1000).toFixed(2)+'s',
+    (typeof s.stats.switchCostMs==='number')? (s.stats.switchCostMs+'ms') : '—',
+    s.stats.score ?? '—',
+    `<span class="linklike" data-idx="${DB.sessions.indexOf(s)}">Details</span>`
+  ]);
+  el.insertAdjacentHTML('beforeend', table(rows,['#','Datum','Acc (ohne Skips)','Ø RT','Switch-Cost','Score','Session'], [6]));
+  root.appendChild(el);
+  el.addEventListener('click',ev=>{
+    const t=ev.target.closest('.linklike'); if(!t) return;
+    const idx=+t.dataset.idx; const s=DB.sessions[idx];
+    const txt=(s?.perQuestion||[]).map((r,j)=>`${j+1}. ${r.task} ${r.stim} | resp=${r.resp??'SKIP'} | ${r.correct===true?'OK':(r.resp?'X':'SKIP')} | ${r.ms||''}ms | switch=${r.switch?'Y':'N'}`).join('\n');
+    const url=URL.createObjectURL(new Blob([txt],{type:'text/plain'}));
+    const a=document.createElement('a'); a.href=url; a.download='session_'+new Date(s.date).toISOString().replace(/[:.]/g,'-')+'.txt'; a.click(); URL.revokeObjectURL(url);
+  });
+}
+
+/************* Einstellungen *************/
+function viewSettings(root){
+  root.appendChild(card(`<h2>⚙️ Einstellungen</h2><div class="muted">Datenpflege.</div>`));
+  const box=card(); box.appendChild(formRow([
+    btn("Nur Highscore löschen",()=>{ delete DB.highscores.ts; save(DBKEY,DB); alert("Highscore gelöscht."); },'btn ghost'),
+    btn("Alle Task-Switch-Sessions löschen",()=>{ DB.sessions=DB.sessions.filter(s=>s.module!=='ts'); save(DBKEY,DB); alert("Sessions gelöscht."); render(); },'btn danger')
+  ]));
+  root.appendChild(box);
+}
+
+/* Start */
+render();
+</script>
+</main>
+</body>
+</html>
